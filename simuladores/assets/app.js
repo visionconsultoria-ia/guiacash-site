@@ -1,4 +1,5 @@
 import { SIMULADORES, brl, tempo } from './simuladores.js';
+import { erroNome, erroEmail, erroWhats, soDigitos, dominioRecebeEmail } from './validacao.js';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -46,6 +47,32 @@ function ler() {
 
 /* ---------- Resultado ---------- */
 let redesenha = null;
+const semMovimento = matchMedia('(prefers-reduced-motion: reduce)');
+const rolarAteResultado = () => saida.scrollIntoView({ behavior: semMovimento.matches ? 'auto' : 'smooth', block: 'nearest' });
+
+// A conta é instantânea; a pausa curta só deixa claro que algo aconteceu.
+const ETAPAS = ['Lendo os seus dados...', 'Fazendo as contas...', 'Montando o seu resultado...'];
+async function animarCalculo() {
+  const caixa = el('div', 'calculando'), barrinhas = el('div', 'barrinhas'), texto = el('p', '', ETAPAS[0]);
+  barrinhas.setAttribute('aria-hidden', 'true');
+  for (let k = 0; k < 5; k++) barrinhas.append(el('i'));
+  caixa.append(barrinhas, texto);
+  redesenha = null;
+  saida.replaceChildren(caixa);
+  rolarAteResultado();
+  for (const etapa of ETAPAS) {
+    texto.textContent = etapa;
+    await new Promise((ok) => setTimeout(ok, 650));
+  }
+}
+function mostrarPronto() {
+  const caixa = el('div', 'calculando'), botao = el('button', 'botao', 'Ver meu resultado');
+  botao.type = 'button';
+  botao.addEventListener('click', () => modal.showModal());
+  caixa.append(el('p', 'destaque', 'Seu resultado está pronto'), botao);
+  saida.replaceChildren(caixa);
+}
+
 function mostrar(v) {
   const r = sim.calcular(v);
   saida.replaceChildren(el('h2', 'destaque', r.titulo));
@@ -67,7 +94,10 @@ function mostrar(v) {
   if (r.table) saida.append(tabela(r.table));
   if (r.nota) saida.append(el('p', 'nota', r.nota));
   saida.focus({ preventScroll: true });
-  saida.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'nearest' });
+  saida.classList.remove('entrou');
+  void saida.offsetWidth; // reinicia a animação de entrada
+  saida.classList.add('entrou');
+  rolarAteResultado();
 }
 
 function grade(t) {
@@ -163,11 +193,17 @@ async function reenviarPendente() {
 let liberado = guarda.ler('gc_lead') === '1', valores = null;
 $('.teste').hidden = !!SUPABASE_URL;
 
-form.addEventListener('submit', (e) => {
+form.addEventListener('submit', async (e) => {
   e.preventDefault();
+  const botao = $('.botao', form);
+  if (botao.disabled) return;
   valores = ler();
   if (!valores) return;
-  if (liberado) mostrar(valores); else modal.showModal();
+  botao.disabled = true;
+  await animarCalculo();
+  botao.disabled = false;
+  if (liberado) mostrar(valores);
+  else { mostrarPronto(); modal.showModal(); }
 });
 form.addEventListener('change', atualizaVisiveis);
 form.addEventListener('focusout', (e) => {
@@ -179,36 +215,53 @@ form.addEventListener('focusout', (e) => {
 $('.fechar').addEventListener('click', () => modal.close());
 
 $('#whats').addEventListener('input', (e) => {
-  let d = e.target.value.replace(/\D/g, '');
-  if (d.length > 11 && d.startsWith('55')) d = d.slice(2);
-  d = d.slice(0, 11);
+  const d = soDigitos(e.target.value).slice(0, 11);
   const corte = d.length > 10 ? 7 : 6;
   e.target.value = d.length > 6 ? `(${d.slice(0, 2)}) ${d.slice(2, corte)}-${d.slice(corte)}` : d.length > 2 ? `(${d.slice(0, 2)}) ${d.slice(2)}` : d;
 });
 
+const REGRAS = { nome: erroNome, email: erroEmail, whats: erroWhats };
+function marcar(id, msg) {
+  $(`#${id}-e`).textContent = msg ?? '';
+  if (msg) $(`#${id}`).setAttribute('aria-invalid', 'true'); else $(`#${id}`).removeAttribute('aria-invalid');
+  return !msg;
+}
+const conferir = (id) => marcar(id, REGRAS[id]($(`#${id}`).value.trim()));
+for (const id of Object.keys(REGRAS)) {
+  $(`#${id}`).addEventListener('blur', (e) => { if (e.target.value.trim()) conferir(id); });
+  // Depois de um erro, corrige o aviso enquanto a pessoa digita.
+  $(`#${id}`).addEventListener('input', (e) => { if (e.target.hasAttribute('aria-invalid')) conferir(id); });
+}
+
 $('#form-lead').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const nome = $('#nome').value.trim(), email = $('#email').value.trim(), fone = $('#whats').value.replace(/\D/g, '');
-  const falha = nome.length < 2 ? ['#nome', 'Digite o seu nome.']
-    : !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) ? ['#email', 'Confira o seu e-mail.']
-    : !/^[1-9]{2}(9\d{8}|[2-5]\d{7})$/.test(fone) ? ['#whats', 'Confira o WhatsApp, com DDD.'] : null;
-  $('#erro-lead').textContent = falha?.[1] ?? '';
-  if (falha) { $(falha[0]).focus(); return; }
+  const botao = $('#form-lead .botao');
+  if (botao.disabled) return;
+  const errados = Object.keys(REGRAS).filter((id) => !conferir(id));
+  if (errados.length) { $(`#${errados[0]}`).focus(); return; }
+  const nome = $('#nome').value.trim(), email = $('#email').value.trim().toLowerCase(), fone = soDigitos($('#whats').value);
+
+  const ocupado = (sim) => { botao.disabled = sim; botao.textContent = sim ? 'Só um instante...' : 'Ver meu resultado'; };
+  ocupado(true);
+  if (!(await dominioRecebeEmail(email))) {
+    ocupado(false);
+    marcar('email', `O endereço “${email.split('@')[1]}” não recebe e-mails. Confira se digitou certo.`);
+    $('#email').focus();
+    return;
+  }
 
   if (SUPABASE_URL) {
     const q = new URLSearchParams(location.search);
     const lead = {
-      id: crypto.randomUUID(), nome, email, whatsapp: `55${fone}`, aceita_contato: $('#aceite').checked,
+      id: crypto.randomUUID(), nome, email, whatsapp: fone ? `55${fone}` : null, aceita_contato: $('#aceite').checked,
       simulador: sim.slug,
       ...Object.fromEntries(['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'].filter((k) => q.has(k)).map((k) => [k, q.get(k).slice(0, 200)])),
     };
-    const botao = $('#form-lead .botao');
-    botao.disabled = true; botao.textContent = 'Só um instante...';
     // Falha no envio não pode travar a pessoa: guarda no aparelho e tenta na próxima visita.
     try { await enviar(lead); } catch (err) { console.error('Lead não enviado', err); guarda.por('gc_lead_pendente', JSON.stringify(lead)); }
-    botao.disabled = false; botao.textContent = 'Ver meu resultado';
     guarda.por('gc_lead', '1');
   }
+  ocupado(false);
   liberado = true;
   modal.close();
   mostrar(valores);

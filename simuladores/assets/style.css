@@ -95,3 +95,22 @@ dialog small { display: block; margin-top: 12px; color: var(--cinza); }
 .teste { background: #fff4d6; color: #6b4700 !important; padding: 8px 12px; border-radius: 8px; font-size: .88rem; }
 @media (max-width: 820px) { .simulador { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 520px) { .barra { grid-template-columns: 1fr auto; gap: 2px 10px; } .barra i { grid-column: 1 / -1; grid-row: 2; } }
+.calculando { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; min-height: 260px; text-align: center; }
+.calculando p { color: var(--cinza); font-weight: 600; }
+.calculando .destaque { color: inherit; font-weight: 800; margin: 0; }
+.calculando .botao { max-width: 280px; }
+.barrinhas { display: flex; align-items: flex-end; gap: 8px; height: 84px; }
+.barrinhas i { width: 14px; height: 100%; border-radius: 4px 4px 0 0; background: linear-gradient(var(--roxo), var(--verde)); transform: scaleY(.2); transform-origin: bottom; animation: subir .9s ease-in-out infinite alternate; }
+.barrinhas i:nth-child(2) { animation-delay: .12s; } .barrinhas i:nth-child(3) { animation-delay: .24s; } .barrinhas i:nth-child(4) { animation-delay: .36s; } .barrinhas i:nth-child(5) { animation-delay: .48s; }
+.entrou > * { animation: surgir .45s ease-out both; }
+.entrou > :nth-child(2) { animation-delay: .1s; } .entrou > :nth-child(n+3) { animation-delay: .2s; }
+.entrou .barra b { transform-origin: left; animation: crescer .7s ease-out both; }
+@keyframes subir { to { transform: scaleY(1); } }
+@keyframes surgir { from { opacity: 0; transform: translateY(10px); } }
+@keyframes crescer { from { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) { .entrou > *, .entrou .barra b { animation: none; } }
+.entrada svg { width: 20px; height: 20px; flex: none; margin-left: 12px; fill: none; stroke: #6b7280; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.entrada svg.whats { fill: #25d366; stroke: none; }
+dialog .campo label span { font-weight: 400; color: var(--cinza); }
+dialog .erro-campo { color: var(--erro); font-weight: 600; margin-top: 5px; }
+.erro-campo:empty { display: none; }

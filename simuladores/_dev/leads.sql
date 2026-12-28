@@ -7,7 +7,7 @@ create table if not exists public.leads_simuladores (
   criado_em      timestamptz not null default now(),
   nome           text not null check (char_length(nome) between 2 and 120),
   email          text not null check (char_length(email) <= 160 and email ~ '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]{2,}$'),
-  whatsapp       text not null check (whatsapp ~ '^55[1-9]{2}[0-9]{8,9}$'),
+  whatsapp       text check (whatsapp ~ '^55[1-9]{2}[0-9]{8,9}$'),
   aceita_contato boolean not null default false,
   simulador      text not null check (simulador ~ '^[a-z0-9-]{1,60}$'),
   utm_source     text check (char_length(utm_source) <= 200),
@@ -16,6 +16,9 @@ create table if not exists public.leads_simuladores (
   utm_content    text check (char_length(utm_content) <= 200),
   utm_term       text check (char_length(utm_term) <= 200)
 );
+
+-- WhatsApp é opcional.
+alter table public.leads_simuladores alter column whatsapp drop not null;
 
 create index if not exists leads_simuladores_criado_idx on public.leads_simuladores (criado_em desc);
 
