@@ -13,7 +13,10 @@ export const tempo = (m) => {
 };
 
 // Atualizadas ao abrir a página pela API do Banco Central; estes valores são a reserva.
-export const TAXAS = { selic: 13.75, cdi: 13.65, ipca: 4.82, tr: 0.1688 };
+export const TAXAS = { selic: 13.75, cdi: 13.65, ipca: 4.82, tr: 0.1688, ipcaMedia: 4.72 };
+
+// IBGE, Tábuas de Mortalidade 2025: aos 60 anos, a expectativa é viver mais 22,7 anos.
+const IDADE_MEDIA = 83;
 
 const money = (id, label, value, extra = {}) => ({ id, label, type: 'money', value, min: 0, max: 1e9, ...extra });
 const perc = (id, label, value, extra = {}) => ({ id, label, type: 'pct', value, min: 0, max: 100, ...extra });
@@ -45,40 +48,53 @@ const opcaoRF = (s, nome, tipo, taxa) => [
 
 export const SIMULADORES = [
   {
-    slug: 'realidade-brasileira', icon: 'people', destaque: true, titulo: 'Seu salário na realidade brasileira', botao: 'Descobrir minha posição',
-    resumo: 'Descubra em que posição o seu salário está no Brasil e no seu estado.',
+    slug: 'realidade-brasileira', icon: 'people', destaque: true, titulo: 'Sua renda na realidade brasileira', botao: 'Descobrir minha posição',
+    resumo: 'Descubra em que posição a sua renda está no Brasil, no seu estado e na sua cidade.',
     campos: [
-      money('salario', 'Qual é o seu salário mensal?', 3500, { min: 1, hint: 'Valor bruto, antes dos descontos. Se tem mais de um trabalho, some todos' }),
+      money('renda', 'Qual é a sua renda mensal?', 3500, { min: 1, hint: 'Quanto você ganha trabalhando, antes dos descontos. Se tem mais de um trabalho, some todos' }),
       sel('uf', 'Em qual estado você vive?', [['', 'Selecione o estado'], ...Object.keys(CORTES).filter((u) => u !== 'Brasil').sort((a, b) => a.localeCompare(b, 'pt')).map((u) => [u, u])]),
+      sel('cidade', 'Em qual cidade? (opcional)', [['', 'Selecione o estado primeiro']], '', { cidadesDe: 'uf' }),
     ],
     validar: (v) => (v.uf ? null : 'Selecione o seu estado.'),
     calcular(v) {
-      const posicao = (lugar) => {
-        const p = c.posicaoRenda(v.salario, CORTES[lugar]);
-        return p.limite === 'abaixo' ? 'menos de 5%' : p.limite === 'acima' ? 'mais de 99%' : `cerca de ${Math.round(p.percentil)}%`;
+      // Fora dos cortes do IBGE (5% e 99%) não dá para afirmar um número exato.
+      const rosca = (p, limite, quem) => {
+        const n = Math.min(99, Math.max(1, Math.round(p)));
+        const texto = limite === 'acima' ? `>${n}%` : limite === 'abaixo' ? `<${n}%` : `${n}%`;
+        return { valor: n, texto, legenda: limite === 'abaixo' ? `Sua renda está entre as ${n}% menores ${quem}` : `Você ganha mais que ${n}% ${quem}` };
       };
+      const br = c.posicaoRenda(v.renda, CORTES.Brasil), uf = c.posicaoRenda(v.renda, CORTES[v.uf]);
+      const roscas = [rosca(br.percentil, br.limite, 'dos trabalhadores do Brasil'), rosca(uf.percentil, uf.limite, `dos trabalhadores do seu estado, ${v.uf}`)];
+      if (v.curvas) roscas.push(rosca(c.posicaoCidade(uf.percentil, v.curvas.estado, v.curvas.cidade), uf.limite, `dos trabalhadores da sua cidade, ${v.cidade}`));
       const ranking = Object.entries(MEDIA).filter(([u]) => u !== 'Brasil').sort((a, b) => b[1] - a[1]);
       const lugar = ranking.findIndex(([u]) => u === v.uf) + 1;
-      const aporte = v.salario * 0.25;
       return {
-        titulo: `Você ganha mais que ${posicao('Brasil')} dos trabalhadores brasileiros`,
-        cards: [
-          [`No seu estado (${v.uf}), mais que`, posicao(v.uf)],
-          [`Salário médio no seu estado`, brl(MEDIA[v.uf])],
-          ['Metade dos trabalhadores do Brasil ganha até', brl(CORTES.Brasil.find(([p]) => p === 50)[1])],
-        ],
+        titulo: 'Veja onde a sua renda está',
+        roscas,
         secoes: [
-          { titulo: 'Seu salário comparado a outras profissões', tabela: { head: ['Profissão', 'Ganho mensal', 'Seu salário equivale a'], rows: [[`Médico no seu estado (renda média declarada)`, MEDICOS[v.uf]], ...REFERENCIAS].map(([n, val]) => [n, brl(val), pct(v.salario / val, v.salario / val < 0.1 ? 1 : 0)]) } },
-          { titulo: `Se você investir 25% do salário (${brl(aporte)} por mês)`, tabela: { head: ['Prazo', 'Total investido', 'Você teria'], rows: [10, 25, 30].map((anos) => { const r = c.jurosCompostos({ inicial: 0, mensal: aporte, taxaMes: c.mensalDeAnual(0.08), meses: anos * 12 }); return [`${anos} anos`, brl(r.investido), brl(r.total)]; }) } },
-          { titulo: `${v.uf} tem o ${lugar}º maior salário médio do país`, barras: ranking.map(([n, val]) => [n, val, n === v.uf]) },
+          { titulo: 'Quanto a sua renda pode virar se você investir', ajustavel: {
+            controles: [
+              { id: 'parte', label: 'Quanto da renda investir', min: 1, max: 100, passo: 1, valor: 25, formato: (n) => `${n}% (${brl((v.renda * n) / 100)} por mês)` },
+              { id: 'rende', label: 'Rendimento ao ano', min: 1, max: 20, passo: 0.5, valor: 8, formato: (n) => pct(n / 100, 1) },
+            ],
+            calcular({ parte, rende }) {
+              const { serie } = c.jurosCompostos({ inicial: 0, mensal: (v.renda * parte) / 100, taxaMes: c.mensalDeAnual(rende / 100), meses: 360 });
+              return {
+                chart: { serie, nomes: ['Você teria', 'Total investido'], chaves: ['total', 'investido'], area: true },
+                quadros: [5, 10, 25, 30].map((anos) => [`${anos} anos`, [['Total investido', brl(serie[anos * 12].investido)], ['Você teria', brl(serie[anos * 12].total)]]]),
+              };
+            },
+          } },
+          { titulo: 'Sua renda comparada a outras profissões', tabela: { head: ['Profissão', 'Ganho mensal', 'Sua renda equivale a'], rows: [['Médico no seu estado (renda média declarada)', MEDICOS[v.uf]], ...REFERENCIAS].map(([n, val]) => [n, brl(val), pct(v.renda / val, v.renda / val < 0.1 ? 1 : 0)]) } },
+          { titulo: `${v.uf} tem a ${lugar}ª maior renda média do país`, barras: ranking.map(([n, val]) => [n, val, n === v.uf]) },
         ],
-        nota: `Posição e médias: IBGE, PNAD Contínua ${ANO}, rendimento bruto habitual de todos os trabalhos (tabelas 7536 e 7535). O IBGE publica 12 pontos de corte; entre eles, a posição é estimada. Médicos: Demografia Médica 2025, renda declarada no imposto de renda de 2022, que inclui outras rendas. Pisos e subsídios: valores brutos vigentes em 2026. Investimento: 8% ao ano, sem imposto nem inflação.`,
+        nota: `Posição e médias: IBGE, PNAD Contínua ${ANO}, rendimento bruto habitual de todos os trabalhos (tabelas 7536 e 7535). O IBGE publica 12 pontos de corte; entre eles, a posição é estimada. ${v.curvas ? 'Cidade: estimativa a partir do Censo 2022 (tabela 10292), ajustada pela pesquisa de 2025 do estado; em cidades pequenas a margem de erro é maior. ' : ''}Médicos: Demografia Médica 2025, renda declarada no imposto de renda de 2022, que inclui outras rendas. Pisos e subsídios: valores brutos vigentes em 2026. Investimento: não desconta imposto nem inflação.`,
       };
     },
     texto: [
-      ['Como a posição é calculada', 'Comparamos o seu salário com o de todas as pessoas que trabalham no Brasil, com ou sem carteira assinada, segundo a pesquisa do IBGE. Cada estado tem a sua própria distribuição.'],
+      ['Como a posição é calculada', 'Comparamos a sua renda com a de todas as pessoas que trabalham no Brasil, com ou sem carteira assinada, segundo as pesquisas do IBGE. Cada estado e cada cidade têm a sua própria distribuição.'],
       ['Por que o resultado costuma surpreender', 'A gente se compara com quem está por perto: vizinhos, colegas, redes sociais. Os dados mostram o país inteiro, e por isso muita gente descobre que está mais acima na lista do que imaginava.'],
-      ['Ganhar mais não é o mesmo que ter mais', 'A posição diz quanto entra, não quanto sobra. Quem investe uma parte fixa da renda todos os meses constrói patrimônio em qualquer faixa de salário.'],
+      ['Ganhar mais não é o mesmo que ter mais', 'A posição diz quanto entra, não quanto sobra. Quem investe uma parte fixa da renda todos os meses constrói patrimônio em qualquer faixa de renda.'],
     ],
   },
   {
@@ -142,15 +158,51 @@ export const SIMULADORES = [
     texto: [['Como a comparação é justa', 'Os dois cenários gastam o mesmo por mês. Quem aluga investe a entrada, os custos da compra e a diferença para a parcela. Quando o aluguel fica mais caro que a parcela, quem comprou passa a investir a diferença.'], ['Nem tudo cabe na conta', 'Estabilidade, liberdade para mudar e o desejo de ter a casa própria também contam. Alugar só vence se a diferença for realmente investida todo mês.']],
   },
   {
-    slug: 'aposentadoria', icon: 'sun', titulo: 'Aposentadoria', resumo: 'Descubra quanto você terá ao se aposentar e quanto tempo o dinheiro dura.',
-    campos: [money('renda', 'Quanto você ganha por mês', 5000), perc('guarda', 'Quanto da renda você investe (%)', 15), money('tem', 'Quanto já tem investido', 20000), int('idade', 'Sua idade', 35, { max: 100 }), int('aposentar', 'Idade para se aposentar', 65, { max: 100 }), perc('rendimento', 'Rendimento acima da inflação (% ao ano)', 4, { max: 30 }), money('meta', 'Patrimônio que você quer ter', 1000000), money('gasto', 'Gasto mensal na aposentadoria', 4000)],
-    validar: (v) => (v.aposentar <= v.idade ? 'A idade de aposentadoria precisa ser maior que a sua idade.' : null),
+    slug: 'aposentadoria', icon: 'sun', titulo: 'Aposentadoria', resumo: 'Descubra quanto você terá ao se aposentar, quanto poderá gastar e se vai deixar herança.', usaInflacao: true,
+    campos: [
+      int('idade', 'Quantos anos você tem?', 35, { min: 14, max: 79, grupo: 'Você hoje' }),
+      money('renda', 'Quanto você ganha por mês?', 5000, { min: 1, grupo: 'Você hoje' }),
+      perc('guarda', 'Quanto da sua renda você investe? (%)', 15, { grupo: 'Você hoje' }),
+      money('tem', 'Quanto você já tem investido?', 20000, { grupo: 'Você hoje', hint: 'Se ainda não começou, deixe 0' }),
+      perc('rendimento', 'Quanto seus investimentos rendem por ano? (%)', 10, { max: 40, grupo: 'Você hoje', hint: 'O número que aparece no banco ou na corretora. A inflação nós descontamos para você' }),
+      int('aposentar', 'Com quantos anos quer se aposentar?', 65, { min: 15, max: 80, grupo: 'Sua aposentadoria' }),
+      money('gasto', 'Quanto pretende gastar por mês?', 4000, { grupo: 'Sua aposentadoria', hint: 'Pense no custo de vida de hoje' }),
+      money('meta', 'Com quanto patrimônio quer se aposentar?', 1000000, { grupo: 'Sua aposentadoria' }),
+    ],
+    validar: (v) => (v.aposentar <= v.idade ? 'A idade para se aposentar precisa ser maior que a sua idade.' : null),
     calcular(v) {
+      const inflacao = TAXAS.ipcaMedia / 100, nominal = v.rendimento / 100, real = c.rendimentoReal(nominal, inflacao);
       const aporte = (v.renda * v.guarda) / 100;
-      const r = c.aposentadoria({ patrimonio: v.tem, aporte, idade: v.idade, idadeAposentar: v.aposentar, rendimento: v.rendimento / 100, gasto: v.gasto, meta: v.meta });
-      return { titulo: `Aos ${v.aposentar} anos, você teria ${brl(r.total)}`, cards: [['Gastando o planejado, dura', r.duracao === null ? 'Mais de 100 anos' : tempo(r.duracao)], ['Renda mensal sem mexer no patrimônio', brl(r.rendaPerpetua)], ['Para sua meta, invista por mês', brl(r.aporteNecessario)]], ...evolucao(r.serie), nota: `Hoje você investe ${brl(aporte)} por mês. Tudo em valores de hoje, porque o rendimento já é acima da inflação. Não inclui INSS nem impostos.` };
+      const r = c.aposentadoria({ patrimonio: v.tem, aporte, idade: v.idade, idadeAposentar: v.aposentar, rendimento: real, gasto: v.gasto, meta: v.meta, idadeFinal: IDADE_MEDIA });
+      const acaba = r.duracao === null ? null : v.aposentar + Math.floor(r.duracao / 12);
+      const semHeranca = r.heranca < 1;
+      const parte = r.aporteNecessario / v.renda;
+      return {
+        titulo: `Aos ${v.aposentar} anos, você teria ${brl(r.total)}`,
+        aviso: {
+          bom: !semHeranca,
+          texto: semHeranca
+            ? acaba === null ? 'Com esses valores, não haverá patrimônio na aposentadoria. Tente investir uma parte da sua renda.' : `Gastando ${brl(v.gasto)} por mês, o dinheiro acaba quando você tiver cerca de ${acaba} anos.`
+            : `Você pode gastar ${brl(v.gasto)} por mês e ainda deixar ${brl(r.heranca)} de herança.`,
+        },
+        cards: [
+          ['Você se aposenta com', brl(r.total), `Investindo ${brl(aporte)} por mês durante ${tempo(r.meses)}`],
+          ['Deixará de herança', semHeranca ? brl(0) : brl(r.heranca), `Considerando que você viva até os ${IDADE_MEDIA} anos`],
+          ['Pode gastar por mês', brl(Math.max(0, r.rendaPerpetua)), 'Para o seu dinheiro nunca acabar'],
+          r.falta > 0 ? ['Falta para a sua meta', brl(r.falta), `Para chegar lá, invista ${brl(r.aporteNecessario)} por mês (${pct(parte, 0)} da sua renda)`] : ['Sua meta', 'Alcançada', `Você passa de ${brl(v.meta)}`],
+        ],
+        secoes: [{ titulo: 'Quanto você ganha de verdade', tabela: { head: ['', 'Ao ano'], rows: [['Seu investimento rende', pct(nominal)], ['A inflação leva (média dos últimos 3 anos)', pct(inflacao)], ['Seu ganho acima da inflação', pct(real)]] },
+          texto: real > 0
+            ? `Se você investir R$ 100 hoje, daqui a um ano terá ${brl(100 * (1 + nominal))}. Só que o que custava R$ 100 passará a custar ${brl(100 * (1 + inflacao))}. O que sobra dessa diferença é o seu ganho de verdade, e é com ele que fizemos esta simulação.`
+            : 'Seu investimento rende menos que a inflação. O valor na conta aumenta, mas ele compra cada vez menos. Vale procurar opções que rendam mais.' }],
+        ...evolucao(r.serie),
+        nota: `Todos os valores estão em dinheiro de hoje, já sem a inflação. Inflação: média anual do IPCA nos últimos 36 meses (Banco Central). Idade: quem chega aos 60 anos no Brasil vive, em média, até perto dos ${IDADE_MEDIA} (IBGE, 2025). Não inclui INSS nem impostos.`,
+      };
     },
-    texto: [['Por que usar o rendimento acima da inflação', 'Porque o que importa é o que o dinheiro vai comprar. Se um investimento rende 10% e a inflação é de 5%, o ganho real fica perto de 4,8% ao ano.']],
+    texto: [
+      ['O que é o rendimento acima da inflação', 'A inflação é o aumento dos preços. Ela faz o mesmo dinheiro comprar menos a cada ano. Por isso, um investimento que rende 10% com inflação de 5% não deixa você 10% mais rico: o ganho real fica perto de 4,8%.'],
+      ['Por que isso muda tanto a aposentadoria', 'Em 30 anos, os preços podem triplicar ou quadruplicar. Uma conta que ignora a inflação mostra um valor enorme, que vai comprar bem menos do que parece. Aqui o resultado já vem em dinheiro de hoje.'],
+    ],
   },
   {
     slug: 'poupanca-ou-selic', icon: 'coins', titulo: 'Poupança ou Selic', botao: 'Comparar', resumo: 'Veja quanto a poupança deixa na mesa em relação ao Tesouro Selic.',

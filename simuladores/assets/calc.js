@@ -97,7 +97,7 @@ export function reserva({ custoFixo, mesesCobertura, poupaMes, jaTem = 0 }) {
 }
 
 // rendimento é real (acima da inflação), então tudo sai em valores de hoje.
-export function aposentadoria({ patrimonio, aporte, idade, idadeAposentar, rendimento, gasto, meta }) {
+export function aposentadoria({ patrimonio, aporte, idade, idadeAposentar, rendimento, gasto, meta, idadeFinal = idadeAposentar }) {
   const meses = Math.round((idadeAposentar - idade) * 12);
   const taxaMes = mensalDeAnual(rendimento);
   const acumulo = jurosCompostos({ inicial: patrimonio, mensal: aporte, taxaMes, meses });
@@ -109,7 +109,10 @@ export function aposentadoria({ patrimonio, aporte, idade, idadeAposentar, rendi
     while ((saldo = saldo * (1 + taxaMes) - gasto) >= 0 && duracao < 1200) duracao++;
     if (duracao >= 1200) duracao = null;
   }
-  return { ...acumulo, meses, rendaPerpetua, duracao,
+  // Herança: o que sobra ao gastar o planejado até a idade média de vida.
+  let heranca = acumulo.total;
+  for (let m = Math.max(0, Math.round((idadeFinal - idadeAposentar) * 12)); m > 0; m--) heranca = Math.max(0, heranca * (1 + taxaMes) - gasto);
+  return { ...acumulo, meses, rendaPerpetua, duracao, heranca, falta: Math.max(0, meta - acumulo.total),
     aporteNecessario: aporteParaMeta({ inicial: patrimonio, taxaMes, meta, meses }) };
 }
 
@@ -143,4 +146,15 @@ export function posicaoRenda(renda, cortes) {
   const [pa, va] = cortes[k - 1];
   const [pb, vb] = cortes[k];
   return { percentil: pa + ((renda - va) / (vb - va)) * (pb - pa), limite: null };
+}
+
+export const rendimentoReal = (nominal, inflacao) => (1 + nominal) / (1 + inflacao) - 1;
+
+// O Censo 2022 dá, por cidade, a % acumulada de trabalhadores em 9 faixas de renda (em salários mínimos), mas é antigo.
+// A curva do estado no mesmo Censo serve de régua: quem está em X% no estado (IBGE 2025) cai na mesma faixa na cidade.
+export function posicaoCidade(percentilEstado, curvaEstado, curvaCidade) {
+  const e = [0, ...curvaEstado, 100], m = [0, ...curvaCidade, 100];
+  const k = Math.max(1, e.findIndex((v) => v >= percentilEstado));
+  const parte = e[k] === e[k - 1] ? 0 : (percentilEstado - e[k - 1]) / (e[k] - e[k - 1]);
+  return m[k - 1] + parte * (m[k] - m[k - 1]);
 }

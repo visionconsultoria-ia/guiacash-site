@@ -54,3 +54,15 @@ test('posição na renda', () => {
   assert.equal(c.posicaoRenda(150, k).percentil, 7.5);
   assert.equal(c.posicaoRenda(200, k).percentil, 10);
 });
+test('rendimento real', () => perto(c.rendimentoReal(0.1, 0.05), 0.047619, 1e-6));
+test('cidade igual ao estado devolve a mesma posição', () => {
+  const e = [2, 6, 22, 60, 80, 92, 97, 98, 99];
+  for (const p of [1, 5, 50, 73.4, 99]) perto(c.posicaoCidade(p, e, e), p, 1e-9);
+  assert.ok(c.posicaoCidade(70, e, [5, 15, 40, 75, 90, 96, 98, 99, 99.5]) > 70); // cidade mais pobre: posição sobe
+});
+test('herança: soma, sobra zero e gasto maior que o rendimento', () => {
+  const b = { patrimonio: 120000, aporte: 0, idade: 60, idadeAposentar: 60, rendimento: 0, meta: 200000, idadeFinal: 70 };
+  assert.equal(c.aposentadoria({ ...b, gasto: 500 }).heranca, 60000);
+  assert.equal(c.aposentadoria({ ...b, gasto: 5000 }).heranca, 0);
+  assert.equal(c.aposentadoria({ ...b, gasto: 500 }).falta, 80000);
+});

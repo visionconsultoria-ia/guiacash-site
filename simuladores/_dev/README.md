@@ -5,6 +5,7 @@ Publicados em https://guiacash-app.visioncapacita.com.br/simuladores/. O GitHub 
 - `../assets/simuladores.js`: textos, campos e resultados
 - `../assets/calc.js`: fórmulas
 - `../assets/dados-salario.js`: IBGE, pisos e subsídios (revisar uma vez por ano)
+- `../assets/cidades/`: Censo 2022 (tabela SIDRA 10292), % acumulada de trabalhadores por faixa de renda em cada cidade
 - `../assets/config.js`: Supabase onde os leads são gravados. URL vazia = modo de teste, nada é enviado
 - `build.mjs`: gera o HTML. Não edite os `index.html` dos simuladores à mão
 

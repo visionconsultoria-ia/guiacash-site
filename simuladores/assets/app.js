@@ -1,4 +1,4 @@
-import { SIMULADORES, brl, tempo } from './simuladores.js';
+import { SIMULADORES, TAXAS, brl, tempo } from './simuladores.js';
 import { erroNome, erroEmail, erroWhats, soDigitos, dominioRecebeEmail } from './validacao.js';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 
@@ -40,13 +40,34 @@ function ler() {
     if (msg && !erro) { erro = msg; input.setAttribute('aria-invalid', 'true'); input.focus(); }
     v[f.id] = n;
   }
+  const cidade = cidades?.cidades.find(([n]) => n === v.cidade);
+  if (cidade) v.curvas = { estado: cidades.estado, cidade: cidade.slice(1) };
   erro ??= sim.validar?.(v) ?? null;
   $('#erro-sim').textContent = erro ?? '';
   return erro ? null : v;
 }
 
+/* ---------- Cidades (um arquivo por estado, carregado ao escolher o estado) ---------- */
+let cidades = null;
+async function carregarCidades(campo) {
+  const uf = form.elements[campo.cidadesDe].value, select = form.elements[campo.id];
+  const aviso = (t) => select.replaceChildren(new Option(t, ''));
+  cidades = null;
+  if (!uf) return aviso('Selecione o estado primeiro');
+  aviso('Carregando...');
+  const arquivo = uf.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replaceAll(' ', '-');
+  try {
+    const r = await fetch(new URL(`./cidades/${arquivo}.json`, import.meta.url));
+    if (!r.ok) throw new Error(r.status);
+    const dados = await r.json();
+    if (form.elements[campo.cidadesDe].value !== uf) return; // trocou de estado enquanto carregava
+    cidades = dados;
+    select.replaceChildren(new Option('Selecione a cidade', ''), ...dados.cidades.map(([n]) => new Option(n, n)));
+  } catch { aviso('Não foi possível carregar as cidades'); }
+}
+
 /* ---------- Resultado ---------- */
-let redesenha = null;
+let graficos = []; // funções que redesenham cada gráfico quando a tela muda de largura
 const semMovimento = matchMedia('(prefers-reduced-motion: reduce)');
 const rolarAteResultado = () => saida.scrollIntoView({ behavior: semMovimento.matches ? 'auto' : 'smooth', block: 'nearest' });
 
@@ -57,7 +78,7 @@ async function animarCalculo() {
   barrinhas.setAttribute('aria-hidden', 'true');
   for (let k = 0; k < 5; k++) barrinhas.append(el('i'));
   caixa.append(barrinhas, texto);
-  redesenha = null;
+  graficos = [];
   saida.replaceChildren(caixa);
   rolarAteResultado();
   for (const etapa of ETAPAS) {
@@ -76,20 +97,26 @@ function mostrarPronto() {
 function mostrar(v) {
   const r = sim.calcular(v);
   saida.replaceChildren(el('h2', 'destaque', r.titulo));
-  redesenha = null;
-  if (r.cards.length) {
+  graficos = [];
+  if (r.aviso) saida.append(el('p', r.aviso.bom ? 'aviso bom' : 'aviso', r.aviso.texto));
+  if (r.roscas) saida.append(roscas(r.roscas));
+  if (r.cards?.length) {
     const dl = el('dl', 'numeros');
-    for (const [k, val] of r.cards) { const d = el('div'); d.append(el('dt', '', k), el('dd', '', val)); dl.append(d); }
+    for (const [k, val, sub] of r.cards) { const d = el('div'); d.append(el('dt', '', k), el('dd', '', val)); if (sub) d.append(el('dd', 'sub-card', sub)); dl.append(d); }
     saida.append(dl);
   }
   for (const sec of r.secoes ?? []) {
-    saida.append(el('h3', '', sec.titulo), sec.barras ? barras(sec.barras) : grade(sec.tabela));
+    saida.append(el('h3', '', sec.titulo));
+    if (sec.ajustavel) ajustavel(sec.ajustavel);
+    else saida.append(sec.barras ? barras(sec.barras) : grade(sec.tabela));
+    if (sec.texto) saida.append(el('p', 'explica', sec.texto));
   }
   if (r.chart) {
+    if (r.secoes) saida.append(el('h3', '', 'Evolução do seu patrimônio'));
     const caixa = el('div', 'grafico');
     saida.append(caixa);
-    redesenha = () => linhas(caixa, r.chart);
-    redesenha();
+    graficos.push(() => linhas(caixa, r.chart));
+    graficos.at(-1)();
   }
   if (r.table) saida.append(tabela(r.table));
   if (r.nota) saida.append(el('p', 'nota', r.nota));
@@ -98,6 +125,53 @@ function mostrar(v) {
   void saida.offsetWidth; // reinicia a animação de entrada
   saida.classList.add('entrou');
   rolarAteResultado();
+}
+
+function roscas(lista) {
+  const caixa = el('div', 'roscas'), R = 42, volta = 2 * Math.PI * R;
+  lista.forEach(({ valor, texto, legenda }, k) => {
+    const fig = el('figure', `rosca r${k}`);
+    const g = s('svg', { viewBox: '0 0 100 100', 'aria-hidden': 'true' });
+    s('circle', { cx: 50, cy: 50, r: R, class: 'trilho' }, g);
+    s('circle', { cx: 50, cy: 50, r: R, class: 'parte', transform: 'rotate(-90 50 50)', 'stroke-dasharray': `${(valor / 100) * volta} ${volta}` }, g);
+    s('text', { x: 50, y: 57, 'text-anchor': 'middle' }, g, texto);
+    fig.append(g, el('figcaption', '', legenda));
+    caixa.append(fig);
+  });
+  return caixa;
+}
+
+// Bloco com controles deslizantes: gráfico e quadros mudam na hora.
+function ajustavel({ controles, calcular }) {
+  const bloco = el('div', 'ajustavel'), ajustes = el('div', 'ajustes'), caixa = el('div', 'grafico'), quadros = el('div', 'quadros');
+  bloco.setAttribute('aria-live', 'off');
+  const valores = Object.fromEntries(controles.map((k) => [k.id, k.valor]));
+  const pintar = () => {
+    const r = calcular(valores);
+    linhas(caixa, r.chart);
+    quadros.replaceChildren(...r.quadros.map(([titulo, itens]) => {
+      const q = el('div', 'quadro'), dl = el('dl');
+      for (const [k, val] of itens) dl.append(el('dt', '', k), el('dd', '', val));
+      q.append(el('strong', '', titulo), dl);
+      return q;
+    }));
+  };
+  for (const k of controles) {
+    const l = el('label'), topo = el('span'), mostra = el('output', '', k.formato(k.valor)), input = el('input');
+    Object.assign(input, { type: 'range', min: k.min, max: k.max, step: k.passo, value: k.valor });
+    input.setAttribute('aria-valuetext', k.formato(k.valor));
+    input.addEventListener('input', () => {
+      valores[k.id] = Number(input.value);
+      mostra.textContent = k.formato(valores[k.id]);
+      input.setAttribute('aria-valuetext', mostra.textContent);
+      pintar();
+    });
+    topo.append(k.label, mostra); l.append(topo, input); ajustes.append(l);
+  }
+  bloco.append(ajustes, caixa, quadros);
+  saida.append(bloco);
+  graficos.push(pintar);
+  pintar();
 }
 
 function grade(t) {
@@ -137,7 +211,7 @@ const NS = 'http://www.w3.org/2000/svg';
 const s = (tag, attrs, pai, texto) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (texto != null) e.textContent = texto; pai?.append(e); return e; };
 const curto = (v) => (v >= 1e6 ? `${(v / 1e6).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} mi` : v >= 1e3 ? `${(v / 1e3).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} mil` : formata(Math.round(v)));
 
-function linhas(caixa, { serie, nomes, chaves }) {
+function linhas(caixa, { serie, nomes, chaves, area }) {
   const L = caixa.clientWidth, A = 240, m = { e: 56, d: 12, t: 10, b: 26 };
   if (!L || serie.length < 2) return;
   caixa.replaceChildren();
@@ -149,14 +223,16 @@ function linhas(caixa, { serie, nomes, chaves }) {
   const passo = [1, 2, 2.5, 5, 10].map((k) => k * pot).find((p) => p >= bruto);
   const topo = Math.ceil(max / passo) * passo, ult = serie.length - 1;
   const x = (k) => m.e + (k / ult) * (L - m.e - m.d), y = (v) => m.t + (1 - v / topo) * (A - m.t - m.b);
-  const g = s('svg', { width: L, height: A, role: 'img', 'aria-label': `Evolução de ${nomes.join(' e ')}. Os valores estão na tabela abaixo.` });
+  const g = s('svg', { width: L, height: A, role: 'img', 'aria-label': `Evolução de ${nomes.join(' e ')}. Os valores estão logo abaixo.` });
   for (let v = 0; v <= topo + passo / 2; v += passo) {
     s('line', { x1: m.e, x2: L - m.d, y1: y(v), y2: y(v), class: 'grade-l' }, g);
     s('text', { x: m.e - 8, y: y(v) + 4, 'text-anchor': 'end' }, g, curto(v));
   }
   const anos = ult >= 24;
-  const marcas = [...new Set([0, 0.25, 0.5, 0.75, 1].map((f) => (anos ? Math.round((ult * f) / 12) * 12 : Math.round(ult * f))))].filter((k) => k <= ult);
+  const un = anos ? 12 : 1, salto = [1, 2, 5, 10, 20, 50].find((p) => ult / un / p <= 6) * un;
+  const marcas = Array.from({ length: Math.floor(ult / salto) + 1 }, (_, k) => k * salto);
   marcas.forEach((k, j) => s('text', { x: x(k), y: A - 6, 'text-anchor': j === 0 ? 'start' : x(k) > L - 40 ? 'end' : 'middle' }, g, anos ? `${k / 12} a` : `${k} m`));
+  if (area) chaves.forEach((ch, k) => s('path', { class: `area s${k}`, d: `M${x(0)} ${y(0)}${serie.map((p, n) => `L${x(n).toFixed(1)} ${y(p[ch]).toFixed(1)}`).join('')}L${x(ult)} ${y(0)}Z` }, g));
   chaves.forEach((ch, k) => s('path', { class: `linha s${k}`, d: serie.map((p, n) => `${n ? 'L' : 'M'}${x(n).toFixed(1)} ${y(p[ch]).toFixed(1)}`).join('') }, g));
   const mira = s('line', { y1: m.t, y2: A - m.b, class: 'mira', visibility: 'hidden' }, g);
   const pontos = chaves.map((_, k) => s('circle', { r: 4.5, class: `ponto s${k}`, visibility: 'hidden' }, g));
@@ -173,7 +249,7 @@ function linhas(caixa, { serie, nomes, chaves }) {
   });
   g.addEventListener('pointerleave', () => { dica.hidden = true; [mira, ...pontos].forEach((p) => p.setAttribute('visibility', 'hidden')); });
 }
-let espera; addEventListener('resize', () => { clearTimeout(espera); espera = setTimeout(() => redesenha?.(), 150); });
+let espera; addEventListener('resize', () => { clearTimeout(espera); espera = setTimeout(() => graficos.forEach((f) => f()), 150); });
 
 /* ---------- Leads ---------- */
 async function enviar(lead) {
@@ -205,7 +281,11 @@ form.addEventListener('submit', async (e) => {
   if (liberado) mostrar(valores);
   else { mostrarPronto(); modal.showModal(); }
 });
-form.addEventListener('change', atualizaVisiveis);
+form.addEventListener('change', (e) => {
+  atualizaVisiveis();
+  const campo = sim.campos.find((f) => f.cidadesDe && f.cidadesDe === e.target.name);
+  if (campo) carregarCidades(campo);
+});
 form.addEventListener('focusout', (e) => {
   const f = sim.campos.find((k) => k.id === e.target.name);
   if (!f || f.type === 'select') return;
@@ -280,6 +360,18 @@ async function taxasAtuais() {
   }));
 }
 
+// Média anual do IPCA nos últimos 36 meses.
+async function inflacaoMedia() {
+  const dia = (d) => d.toLocaleDateString('pt-BR'), hoje = new Date(), inicio = new Date(hoje.getFullYear(), hoje.getMonth() - 39, 1);
+  try {
+    const r = await fetch(`https://api.bcb.gov.br/dados/serie/bcdata.sgs.433/dados?formato=json&dataInicial=${dia(inicio)}&dataFinal=${dia(hoje)}`, { signal: AbortSignal.timeout(8000) });
+    const meses = (await r.json()).slice(-36).map((m) => Number(m.valor));
+    if (meses.length === 36 && meses.every(Number.isFinite)) TAXAS.ipcaMedia = (meses.reduce((a, m) => a * (1 + m / 100), 1) ** (1 / 3) - 1) * 100;
+  } catch { /* mantém a média de reserva */ }
+}
+
 atualizaVisiveis();
 taxasAtuais();
+if (sim.usaInflacao) inflacaoMedia();
+sim.campos.filter((f) => f.cidadesDe).forEach(carregarCidades); // o navegador pode ter restaurado o estado escolhido
 reenviarPendente();
